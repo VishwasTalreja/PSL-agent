@@ -1,0 +1,91 @@
+diff --git a/scripts/psl_scraper.py b/scripts/psl_scraper.py
+index 0f01329..99dcb43 100644
+--- a/scripts/psl_scraper.py
++++ b/scripts/psl_scraper.py
+@@ -96,8 +96,8 @@ class Config:
+     backoff_factor: float = 1.0
+     user_agent: str = (
+         "PSL-Dataset-Builder/1.0 "
+-        "(+https://github.com/<your-username>/psl-dict-dataset; "
+-        "contact: <your-contact-email>)"
++        "(+https://github.com/Mustafahubs/psl-sign-language-dataset; "
++        "research/educational use)"
+     )
+ 
+     def __post_init__(self) -> None:
+@@ -413,7 +413,7 @@ class PslDatasetPipeline:
+         self.api = PslApiClient(config, self.session, self.limiter)
+         self.store = ManifestStore(config)
+ 
+-    def run(self, category_limit: Optional[int] = None) -> None:
++    def run(self, category_limit: Optional[int] = None, category_slugs: Optional[Set[str]] = None) -> None:
+         """Run the full pipeline end to end.
+ 
+         Args:
+@@ -422,15 +422,19 @@ class PslDatasetPipeline:
+                 committing to a multi-hour full run.
+         """
+         self.config.ensure_directories()
+-        categories = self._fetch_active_categories(category_limit)
++        categories = self._fetch_active_categories(category_limit, category_slugs)
+         tasks = self._collect_concept_tasks(categories)
+         self.logger.info("Dispatching %d concept(s) across %d worker(s).", len(tasks), self.config.max_workers)
+         self._process_tasks(tasks)
+         self.logger.info("Pipeline complete. Manifest: %s", self.config.manifest_path)
+ 
+-    def _fetch_active_categories(self, category_limit: Optional[int]) -> List[Dict[str, Any]]:
++    def _fetch_active_categories(
++        self, category_limit: Optional[int], category_slugs: Optional[Set[str]] = None
++    ) -> List[Dict[str, Any]]:
+         self.logger.info("Fetching category list...")
+         categories = [c for c in self.api.get_categories() if c.get("status") == 1]
++        if category_slugs:
++            categories = [c for c in categories if c.get("slug") in category_slugs]
+         if category_limit is not None:
+             categories = categories[:category_limit]
+         self.logger.info("Found %d active categor%s.", len(categories), "y" if len(categories) == 1 else "ies")
+@@ -440,6 +444,7 @@ class PslDatasetPipeline:
+         self, categories: List[Dict[str, Any]]
+     ) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+         tasks: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
++        queued_ids: Set[int] = set()  # a concept can be listed in several categories
+         for category in categories:
+             try:
+                 category_detail, concepts = self.api.get_category_concepts(category["id"])
+@@ -447,7 +452,12 @@ class PslDatasetPipeline:
+                 self.logger.error("Failed to fetch concepts for category_id=%s: %s", category["id"], exc)
+                 continue
+ 
+-            active_concepts = [c for c in concepts if c.get("status") == 1 and not self.store.is_processed(c["id"])]
++            active_concepts = [
++                c
++                for c in concepts
++                if c.get("status") == 1 and not self.store.is_processed(c["id"]) and c["id"] not in queued_ids
++            ]
++            queued_ids.update(c["id"] for c in active_concepts)
+             skipped = len(concepts) - len(active_concepts)
+             self.logger.info(
+                 "Category '%s' (id=%s): %d concept(s) queued, %d skipped (inactive or already done).",
+@@ -605,6 +615,12 @@ def parse_args() -> argparse.Namespace:
+         default=None,
+         help="Only process the first N active categories (smoke test).",
+     )
++    parser.add_argument(
++        "--categories",
++        type=str,
++        default=None,
++        help="Comma-separated category slugs to harvest (e.g. 'pronouns,verbs'). Default: all.",
++    )
+     return parser.parse_args()
+ 
+ 
+@@ -613,7 +629,8 @@ def main() -> None:
+     args = parse_args()
+     config = Config(output_dir=args.output_dir, max_workers=args.max_workers)
+     pipeline = PslDatasetPipeline(config)
+-    pipeline.run(category_limit=args.category_limit)
++    slugs = {s.strip() for s in args.categories.split(",") if s.strip()} if args.categories else None
++    pipeline.run(category_limit=args.category_limit, category_slugs=slugs)
+ 
+ 
+ if __name__ == "__main__":
